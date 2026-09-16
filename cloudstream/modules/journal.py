@@ -17,6 +17,11 @@ def log_trade(**kwargs) -> dict:
     return journal_store.add(**kwargs)
 
 
+def log_decision(**kwargs) -> dict:
+    """One entry per trade AND per rejection - see journal_store.log_decision."""
+    return journal_store.log_decision(**kwargs)
+
+
 def close_trade(entry_id: str, exit_price: float, notes: str = "") -> dict:
     return journal_store.close(entry_id, exit_price, notes)
 

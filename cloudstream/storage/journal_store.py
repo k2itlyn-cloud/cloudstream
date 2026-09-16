@@ -31,6 +31,53 @@ def save(entries: list[dict], path: Path | None = None) -> None:
         json.dump(entries, f, indent=2, sort_keys=True)
 
 
+def _base_record(
+    *,
+    ticker: str,
+    direction: str | None,
+    decision: str,
+    entry: float | None,
+    stop: float | None,
+    target: float | None,
+    size: float,
+    rationale: str,
+    thesis: str,
+    research_notes: str,
+    red_team_notes: str,
+    decision_reasoning: str,
+    review_date: str | None,
+    overrides_id: str | None,
+    tags: list[str] | None,
+    status: str,
+    source: str,
+) -> dict:
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "created_at": _now_iso(),
+        "ticker": ticker.upper(),
+        "direction": direction,
+        "decision": decision,
+        "entry": entry,
+        "stop": stop,
+        "target": target,
+        "size": size,
+        "rationale": rationale,
+        "thesis": thesis,
+        "research_notes": research_notes,
+        "red_team_notes": red_team_notes,
+        "decision_reasoning": decision_reasoning,
+        "review_date": review_date,
+        "overrides_id": overrides_id,
+        "tags": tags or [],
+        "status": status,
+        "exit_price": None,
+        "closed_at": None,
+        "pnl": None,
+        "notes": "",
+        "source": source,
+    }
+
+
 def add(
     ticker: str,
     direction: str,
@@ -43,27 +90,75 @@ def add(
     source: str = "manual",
     path: Path | None = None,
 ) -> dict:
+    """Log an already-decided trade. Thin convenience wrapper over
+    log_decision(decision="approved", ...) for simple manual logging and the
+    Auto-Execution Brain's paper fills."""
     if direction not in ("long", "short"):
         raise ValueError("direction must be 'long' or 'short'")
 
-    record = {
-        "id": uuid.uuid4().hex[:12],
-        "created_at": _now_iso(),
-        "ticker": ticker.upper(),
-        "direction": direction,
-        "entry": entry,
-        "stop": stop,
-        "target": target,
-        "size": size,
-        "rationale": rationale,
-        "tags": tags or [],
-        "status": "open",
-        "exit_price": None,
-        "closed_at": None,
-        "pnl": None,
-        "notes": "",
-        "source": source,
-    }
+    record = _base_record(
+        ticker=ticker, direction=direction, decision="approved",
+        entry=entry, stop=stop, target=target, size=size,
+        rationale=rationale, thesis=rationale, research_notes="", red_team_notes="",
+        decision_reasoning="", review_date=None, overrides_id=None,
+        tags=tags, status="open", source=source,
+    )
+    entries = load(path)
+    entries.append(record)
+    save(entries, path)
+    return record
+
+
+def log_decision(
+    ticker: str,
+    decision: str,
+    direction: str | None = None,
+    entry: float | None = None,
+    stop: float | None = None,
+    target: float | None = None,
+    size: float = 0,
+    thesis: str = "",
+    research_notes: str = "",
+    red_team_notes: str = "",
+    decision_reasoning: str = "",
+    review_date: str | None = None,
+    tags: list[str] | None = None,
+    overrides_id: str | None = None,
+    source: str = "manual",
+    path: Path | None = None,
+) -> dict:
+    """The full Decision Journal entry: one per trade AND one per rejection.
+
+    decision is "approved" (trade taken as planned), "rejected" (no position
+    taken - a blocked idea is as much a journal entry as a fill), or
+    "overridden" (a prior decision, referenced by overrides_id, was reversed
+    and this entry is what actually happened instead). Approved and
+    overridden decisions that result in a position require direction/entry/
+    stop like any open trade; a rejection can record what was proposed
+    without requiring it.
+    """
+    if decision not in ("approved", "rejected", "overridden"):
+        raise ValueError("decision must be 'approved', 'rejected', or 'overridden'")
+
+    if decision in ("approved", "overridden"):
+        if direction not in ("long", "short"):
+            raise ValueError(f"direction must be 'long' or 'short' for a {decision!r} decision")
+        if entry is None or stop is None:
+            raise ValueError(f"entry and stop are required for a {decision!r} decision")
+        status = "open"
+    else:
+        if direction is not None and direction not in ("long", "short"):
+            raise ValueError("direction must be 'long' or 'short' when given")
+        status = "rejected"
+
+    record = _base_record(
+        ticker=ticker, direction=direction, decision=decision,
+        entry=entry, stop=stop, target=target, size=size,
+        rationale=thesis, thesis=thesis, research_notes=research_notes,
+        red_team_notes=red_team_notes, decision_reasoning=decision_reasoning,
+        review_date=review_date, overrides_id=overrides_id, tags=tags,
+        status=status, source=source,
+    )
     entries = load(path)
     entries.append(record)
     save(entries, path)

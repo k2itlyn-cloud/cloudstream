@@ -3,8 +3,8 @@
 import argparse
 import sys
 
-from . import config
-from .modules import context_engine, execution_brain, journal, risk_manager, setup_generator
+from . import charter, config
+from .modules import coaching, context_engine, execution_brain, journal, risk_manager, setup_generator
 from .storage import journal_store
 
 
@@ -84,6 +84,58 @@ def build_parser() -> argparse.ArgumentParser:
     audit_p = journal_sub.add_parser("audit", help="analyze patterns over the last N days")
     audit_p.add_argument("--days", type=int, default=30)
     audit_p.add_argument("--no-llm", action="store_true", help="print computed stats only")
+
+    decision_p = journal_sub.add_parser(
+        "decision", help="log a full Charter decision: one entry per trade AND per rejection"
+    )
+    decision_p.add_argument("--ticker", required=True)
+    decision_p.add_argument("--decision", choices=["approved", "rejected", "overridden"], required=True)
+    decision_p.add_argument("--direction", choices=["long", "short"])
+    decision_p.add_argument("--entry", type=float)
+    decision_p.add_argument("--stop", type=float)
+    decision_p.add_argument("--target", type=float)
+    decision_p.add_argument("--size", type=float, default=0)
+    decision_p.add_argument("--thesis", default="", help="the trade idea itself")
+    decision_p.add_argument("--research-notes", default="", help="what research/data supported it")
+    decision_p.add_argument("--red-team-notes", default="", help="the adversarial pass, verbatim")
+    decision_p.add_argument("--decision-reasoning", default="", help="why this call, given the above")
+    decision_p.add_argument("--review-date", help="ISO date to revisit this decision")
+    decision_p.add_argument("--tags")
+    decision_p.add_argument("--overrides-id", help="id of a prior decision this one reverses")
+
+    charter_p = sub.add_parser("charter", help="Charter: check a proposed order against the hard rules")
+    charter_sub = charter_p.add_subparsers(dest="charter_command", required=True)
+
+    check_p = charter_sub.add_parser("check", help="run every Charter gate on a proposed order")
+    check_p.add_argument("--side", choices=["buy", "sell"], required=True)
+    check_p.add_argument("--asset-type", default="equity", help="'equity' or 'etf' pass; anything else is blocked")
+    check_p.add_argument("--margin", action="store_true", help="this order would use margin")
+    check_p.add_argument("--swing", action="store_true", help="a swing position (requires a stop), not core")
+    check_p.add_argument("--stop", type=float)
+    check_p.add_argument("--position-value", type=float, required=True)
+    check_p.add_argument("--account", type=float, required=True)
+    check_p.add_argument("--todays-buys", type=int, default=0)
+    check_p.add_argument("--todays-sells", type=int, default=0)
+    check_p.add_argument("--drawdown-pct", type=float, default=0.0, help="account drawdown from peak, e.g. 4.5")
+    check_p.add_argument("--market-pct-change", type=float, default=0.0, help="broad market intraday %% change")
+    check_p.add_argument("--vix", type=float)
+
+    coaching_p = sub.add_parser("coaching", help="Coaching Log: next-morning grading + playbook promotion")
+    coaching_sub = coaching_p.add_subparsers(dest="coaching_command", required=True)
+
+    coaching_sub.add_parser("pending", help="journal entries awaiting review, with live price facts")
+
+    review_p = coaching_sub.add_parser("review", help="log a graded review for one journal entry")
+    review_p.add_argument("journal_id")
+    review_p.add_argument("--grade", choices=["good", "mistake", "neutral"], required=True)
+    review_p.add_argument("--thesis-played-out", choices=["true", "false"])
+    review_p.add_argument("--stop-behavior", default="")
+    review_p.add_argument("--lesson", default="")
+    review_p.add_argument("--notes", default="")
+
+    promote_p = coaching_sub.add_parser("promote", help="promote a durable lesson into PLAYBOOK.md")
+    promote_p.add_argument("lesson")
+    promote_p.add_argument("--review-id")
 
     checklist_p = sub.add_parser(
         "checklist", help="Auto-Execution Brain: step-by-step checklist for a trade plan (paper mode only)"
@@ -167,6 +219,65 @@ def main(argv: list[str] | None = None) -> int:
             _print_journal_entry(entry)
         elif args.journal_command == "audit":
             print(journal.audit(days=args.days, use_llm=not args.no_llm))
+        elif args.journal_command == "decision":
+            try:
+                entry = journal.log_decision(
+                    ticker=args.ticker, decision=args.decision, direction=args.direction,
+                    entry=args.entry, stop=args.stop, target=args.target, size=args.size,
+                    thesis=args.thesis, research_notes=args.research_notes,
+                    red_team_notes=args.red_team_notes, decision_reasoning=args.decision_reasoning,
+                    review_date=args.review_date, tags=_split_tags(args.tags),
+                    overrides_id=args.overrides_id,
+                )
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            print(f"Logged {args.decision} decision {entry['id']} ({entry['ticker']})")
+
+    elif args.command == "charter":
+        if args.charter_command == "check":
+            result = charter.check_order(
+                is_buy=(args.side == "buy"), asset_type=args.asset_type, uses_margin=args.margin,
+                is_swing=args.swing, stop=args.stop, position_value=args.position_value,
+                account_size=args.account, todays_buys=args.todays_buys, todays_sells=args.todays_sells,
+                account_drawdown_pct=args.drawdown_pct, market_pct_change=args.market_pct_change,
+                vix_level=args.vix,
+            )
+            print("ALLOWED" if result.allowed else "BLOCKED")
+            for reason in result.reasons:
+                print(f"  ! {reason}")
+            return 0 if result.allowed else 1
+
+    elif args.command == "coaching":
+        if args.coaching_command == "pending":
+            pending = coaching.prepare_review()
+            if not pending:
+                print("Nothing pending review.")
+            for item in pending:
+                e, facts = item["entry"], item["facts"]
+                print(f"[{e['id']}] {e['ticker']} {e.get('direction')} decision={e['decision']}")
+                if facts:
+                    print(f"    facts: {facts}")
+        elif args.coaching_command == "review":
+            thesis_played_out = None
+            if args.thesis_played_out is not None:
+                thesis_played_out = args.thesis_played_out == "true"
+            try:
+                review = coaching.log_review(
+                    args.journal_id, grade=args.grade, thesis_played_out=thesis_played_out,
+                    stop_behavior=args.stop_behavior, lesson=args.lesson, notes=args.notes,
+                )
+            except (KeyError, ValueError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            print(f"Logged review {review['id']} for {review['ticker']} ({review['grade']})")
+        elif args.coaching_command == "promote":
+            try:
+                coaching.promote_lesson(args.lesson, review_id=args.review_id)
+            except (ValueError, FileNotFoundError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            print("Promoted lesson into PLAYBOOK.md")
 
     elif args.command == "checklist":
         plan = execution_brain.TradePlan(
