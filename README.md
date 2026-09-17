@@ -261,6 +261,29 @@ session that reaches an order-placement call will find it blocked, log the
 block in the Decision Journal, and stop - which is the correct behavior,
 not a bug to work around.
 
+## algotrader: standalone 1-minute automated trading system
+
+`algotrader/` is a **separate package** from everything above - it does not
+import from `cloudstream/`, is not subject to `CHARTER.md`, and does not go
+through the Charter's two-gate live-trading check. It evaluates a strategy
+on every closed 1-minute bar and, once configured with live Alpaca
+credentials, submits orders automatically with no per-order approval step.
+This was a deliberate scope decision to build a fully autonomous system
+alongside the deliberately-supervised one above, made explicitly aware of
+the contradiction - see `docs/ALGOTRADER_DESIGN.md` §0 for that context, and
+the rest of that document for the full design, safety mechanisms (position
+sizing, broker-side bracket stop-loss/take-profit, a daily loss circuit
+breaker, order-rate throttles, a consecutive-error halt), and deployment
+instructions.
+
+```bash
+cp .env.example .env   # fill in the ALGOTRADER_* section
+python -m algotrader run                                    # paper mode (default)
+python -m algotrader backtest --symbols AAPL,MSFT --period 5d
+python -m algotrader status
+pytest tests/algotrader
+```
+
 ## Configuration
 
 See `.env.example`. Key variables:
